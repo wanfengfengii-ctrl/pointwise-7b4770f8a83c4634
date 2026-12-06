@@ -68,6 +68,12 @@ def hold_voucher(db, voucher_id, session, amount, funds):
                                  {fund: amount for fund in funds}))
 
 
+def update_reservation_allocations(db, kind, source_id, allocations):
+    """Lock the actual first-debit split chosen for a promise redemption."""
+    db.execute('UPDATE reservations SET allocations = ? WHERE kind = ? AND source_id = ?',
+               (encode(allocations), kind, source_id))
+
+
 def get_confirmed_posting(db, request_id):
     row = db.execute('SELECT receipt FROM confirmed_postings WHERE request_id = ?', (request_id,)).fetchone()
     return json.loads(row['receipt']) if row else None

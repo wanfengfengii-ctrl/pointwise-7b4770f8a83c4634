@@ -2,8 +2,10 @@ from collections import Counter
 from dataclasses import asdict
 
 from funds.balances import list_balances
+from promises.capacity import find_protective_split, session_deposits, session_spent, voucher_worlds
 from promises.obligations import get_obligation, list_open_obligations
-from promises.reservations import get_reservation, list_confirmed_spend, list_reservations
+from promises.reservations import (get_reservation, list_confirmed_spend, list_reservations,
+                                   update_reservation_allocations)
 from service import RuleError
 
 
@@ -63,7 +65,15 @@ def promise_result(obligation):
     return {**asdict(obligation), 'status': 'fulfilled' if obligation.receipt else 'committed'}
 
 
-def get_payment_basis(db, application_id):
+def issue_payment_basis(db, application_id):
+    """Return the executable split for a promise's first actual debit.
+
+    The split is one fixed allocation that must protect every other open
+    commitment under every still-possible voucher outcome.  When no such
+    split exists the redemption must stay pending without a debit (None).
+    A chosen split is locked onto the reservation so later confirmation and
+    restart replays recover the original allocation and sequence.
+    """
     obligation = get_obligation(db, application_id)
     if obligation is None:
         raise RuleError(404, 'promise_not_found')
@@ -72,8 +82,21 @@ def get_payment_basis(db, application_id):
     hold = get_reservation(db, 'promise', application_id)
     if hold is None or hold.settled:
         return None
+    deposits = session_deposits(db, obligation.session)
+    spent = session_spent(db, obligation.session)
+    worlds = voucher_worlds(db, obligation.session)
+    other_demands = [(item.amount, item.funds)
+                     for item in list_open_obligations(db, obligation.session)
+                     if item.application_id != application_id]
+    allocation = find_protective_split(obligation.amount, obligation.funds, deposits, spent,
+                                       worlds, other_demands, preferred=hold.allocations)
+    if allocation is None:
+        return None
+    if allocation != hold.allocations:
+        update_reservation_allocations(db, 'promise', application_id, allocation)
     return {'session': obligation.session, 'source_id': obligation.application_id,
-            'amount': obligation.amount, 'funds': list(obligation.funds), 'allocations': hold.allocations}
+            'amount': obligation.amount, 'funds': list(obligation.funds),
+            'allocations': allocation}
 
 
 def get_voucher_permit(db, voucher_id):
@@ -82,3 +105,7 @@ def get_voucher_permit(db, voucher_id):
         raise RuleError(404, 'voucher_not_found')
     return {'status': 'issued', 'session': hold.session, 'voucher_id': hold.source_id,
             'amount': hold.amount, 'funds': list(hold.funds)}
+
+
+# Backwards-compatible name for the payment-basis entry point.
+get_payment_basis = issue_payment_basis

@@ -14,8 +14,9 @@ from funds.deposits import find_deposit, record_deposit
 from funds.initialization import initialize_funds, load_fixture
 from promises.admission import admit_promise, issue_voucher
 from promises.obligations import get_obligation, initialize_obligations
-from promises.queries import (financial_balances, get_application_result, get_payment_basis,
-                              get_voucher_permit, initialize_applications, promise_result, session_status)
+from promises.queries import (financial_balances, get_application_result, get_voucher_permit,
+                              initialize_applications, issue_payment_basis, promise_result,
+                              session_status)
 from promises.reservations import apply_confirmed_posting, get_confirmed_posting, initialize_reservations
 from service import (JsonHandler, PeerUnavailable, RuleError, build_server, database, encode,
                      fields, identifier, request_json, route_id, transaction)
@@ -58,6 +59,10 @@ class AllocationRequestHandler(JsonHandler):
             if request_id is not None:
                 with transaction(db):
                     return self._confirm_receipt(db, request_id)
+            basis_id = route_id(path, '/payment-bases/')
+            if basis_id is not None:
+                with transaction(db):
+                    return self._payment_basis(db, basis_id)
             with transaction(db, write=False):
                 return self._read(db, path)
 
@@ -93,9 +98,6 @@ class AllocationRequestHandler(JsonHandler):
             if result is None:
                 raise RuleError(404, 'promise_not_found')
             return (202 if result['status'] == 'pending' else 409), result
-        if (application := route_id(path, '/payment-bases/')) is not None:
-            result = get_payment_basis(db, application)
-            return (200, result) if result is not None else (202, {'status': 'pending'})
         if (voucher := route_id(path, '/voucher-permits/')) is not None:
             return 200, get_voucher_permit(db, voucher)
         if (statement := route_id(path, '/closings/')) is not None:
@@ -107,6 +109,12 @@ class AllocationRequestHandler(JsonHandler):
                 return 202, {'status': 'pending', **asdict(pending)}
             raise RuleError(404, 'statement_not_found')
         raise RuleError(404, 'unknown_route')
+
+    def _payment_basis(self, db, application_id):
+        result = issue_payment_basis(db, application_id)
+        if result is None:
+            return 202, {'status': 'pending', 'source_id': application_id}
+        return 200, result
 
     def _confirm_receipt(self, db, request_id):
         previous = get_confirmed_posting(db, request_id)

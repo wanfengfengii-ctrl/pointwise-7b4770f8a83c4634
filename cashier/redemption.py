@@ -1,6 +1,6 @@
 from dataclasses import asdict
 
-from cashier.postings import list_postings, record_posting
+from cashier.postings import record_posting
 from cashier.receipts import get_receipt, receipt_for_posting
 from cashier.requests import begin_request, get_request, mark_posted, mark_rejected
 from cashier.vouchers import get_voucher, mark_voucher_used
@@ -27,16 +27,14 @@ def redeem_obligation(db, request, basis):
         raise RuleError(409, 'payment_basis_mismatch')
     amount = units(basis['amount'])
     allocations = basis['allocations']
-    if not isinstance(allocations, dict) or not set(allocations) <= set(fund_scope(basis['funds'])):
+    if not isinstance(allocations, dict) or not allocations:
         raise RuleError(409, 'invalid_allocation')
-    if len(allocations) == 2:
-        for entry in reversed(list_postings(db, request.session)):
-            if entry.kind != 'voucher':
-                continue
-            unspent_funds = set(allocations) - entry.allocations.keys()
-            if len(unspent_funds) == 1:
-                allocations = {unspent_funds.pop(): amount}
-            break
+    # The allocation desk owns the protecting split, chosen at the first
+    # actual debit under all still-possible voucher outcomes.  The cashier
+    # executes that split verbatim; it must not rewrite it from local ledger
+    # observations.
+    if not set(allocations) <= set(fund_scope(basis['funds'])):
+        raise RuleError(409, 'invalid_allocation')
     posting = record_posting(db, request, amount, allocations)
     mark_posted(db, request.request_id)
     return asdict(receipt_for_posting(posting))
